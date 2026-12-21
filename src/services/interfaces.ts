@@ -62,6 +62,11 @@ export interface OrderRepository {
     approved: boolean;
     note?: string;
   }): Promise<Order | null>;
+  verifyCodAdvance(input: {
+    orderId: string;
+    approved: boolean;
+    note?: string;
+  }): Promise<Order | null>;
   confirmCodCollected(input: { orderId: string; note?: string }): Promise<Order | null>;
   confirmRefund(input: { orderId: string; note?: string }): Promise<Order | null>;
 }

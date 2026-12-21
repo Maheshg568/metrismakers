@@ -323,10 +323,30 @@ function TrackOrderContent() {
                     </dd>
                     <dd className="mt-0.5 text-[11px] text-[#5A5F6A]">
                       Method: {getPaymentMethodLabel(order.payment.method)}
-                      {order.payment.method === 'upi_qr' && order.payment.customerUtr
-                        ? ` • UTR: ${order.payment.customerUtr}`
-                        : ''}
+                      {order.payment.customerUtr ? ` • UTR: ${order.payment.customerUtr}` : ''}
                     </dd>
+                    {order.payment.method === 'cod' &&
+                      order.payment.advanceAmountMinor !== undefined && (
+                        <dd className="mt-1 text-[11px] text-[#424650]">
+                          50% Advance:{' '}
+                          <strong>
+                            {formatMinorCurrency(
+                              order.payment.advanceAmountMinor,
+                              order.currency,
+                              settings.locale
+                            )}
+                          </strong>{' '}
+                          ({order.payment.advancePaid ? 'Verified' : 'Pending'}) • Remaining 50%
+                          after delivery:{' '}
+                          <strong>
+                            {formatMinorCurrency(
+                              order.payment.remainingAmountMinor ?? 0,
+                              order.currency,
+                              settings.locale
+                            )}
+                          </strong>
+                        </dd>
+                      )}
                   </div>
                   <div>
                     <dt className="text-[#5A5F6A]">Delivery Destination (Masked)</dt>

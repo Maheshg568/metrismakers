@@ -333,14 +333,15 @@ export const mockOrderRepository: OrderRepository = {
     if (index === -1) return null;
 
     const existing = orders[index];
-    if (existing.payment.method !== 'upi_qr') {
-      throw new Error('UTR submission is only supported for UPI QR orders.');
+    if (existing.payment.method !== 'upi_qr' && existing.payment.method !== 'cod') {
+      throw new Error('UTR submission is only supported for UPI QR or 50% Advance COD orders.');
     }
     if (existing.payment.status === 'paid') {
       return existing;
     }
 
     const now = new Date().toISOString();
+    const isCodAdvance = existing.payment.method === 'cod';
     const updated: Order = {
       ...existing,
       payment: {
@@ -354,8 +355,10 @@ export const mockOrderRepository: OrderRepository = {
         {
           id: generateId('te'),
           status: existing.status,
-          title: 'UPI Reference Submitted',
-          description: `Customer submitted UTR ${cleanUtr}. Awaiting admin payment verification.`,
+          title: isCodAdvance ? '50% COD Advance Reference Submitted' : 'UPI Reference Submitted',
+          description: isCodAdvance
+            ? `Customer submitted 50% advance UTR ${cleanUtr}. Awaiting admin verification before transport.`
+            : `Customer submitted UTR ${cleanUtr}. Awaiting admin payment verification.`,
           timestamp: now,
         },
       ],
@@ -427,6 +430,63 @@ export const mockOrderRepository: OrderRepository = {
     return updated;
   },
 
+  async verifyCodAdvance({ orderId, approved, note }) {
+    const orders = loadMigratedOrders();
+    const index = orders.findIndex((o) => o.id === orderId);
+    if (index === -1) return null;
+
+    const existing = orders[index];
+    if (existing.payment.method !== 'cod') {
+      throw new Error('COD advance verification applies only to COD orders.');
+    }
+
+    if (approved && !existing.payment.customerUtr?.trim()) {
+      throw new Error('Cannot verify 50% COD advance before a customer UTR is submitted.');
+    }
+
+    const now = new Date().toISOString();
+    const nextPaymentStatus = approved ? 'cod_pending' : 'failed';
+    const nextOrderStatus = approved
+      ? existing.status
+      : existing.status === 'order_placed'
+        ? 'payment_failed'
+        : existing.status;
+
+    const updated: Order = {
+      ...existing,
+      status: nextOrderStatus,
+      payment: {
+        ...existing.payment,
+        status: nextPaymentStatus,
+        advancePaid: approved,
+        advancePaidAt: approved ? now : undefined,
+        verificationNote: note?.trim() || undefined,
+        updatedAt: now,
+      },
+      trackingEvents: [
+        ...existing.trackingEvents,
+        {
+          id: generateId('te'),
+          status: nextOrderStatus,
+          title: approved ? '50% COD Advance Verified' : '50% COD Advance Rejected',
+          description: approved
+            ? `Admin verified 50% advance (UTR: ${existing.payment.customerUtr}). Order can proceed to transport; remaining 50% due on delivery.`
+            : note?.trim()
+              ? `50% COD advance rejected: ${note.trim()}`
+              : 'Admin marked 50% COD advance payment as failed.',
+          timestamp: now,
+          note: note?.trim() || undefined,
+        },
+      ],
+      updatedAt: now,
+    };
+
+    orders[index] = updated;
+    writeStorage(STORAGE_KEYS.ORDERS, orders);
+    dispatchOrdersUpdatedEvent();
+    return updated;
+  },
+
   async confirmCodCollected({ orderId, note }) {
     const orders = loadMigratedOrders();
     const index = orders.findIndex((o) => o.id === orderId);
@@ -443,8 +503,9 @@ export const mockOrderRepository: OrderRepository = {
       payment: {
         ...existing.payment,
         status: 'paid',
+        advancePaid: true,
         verifiedAt: now,
-        verificationNote: note?.trim() || 'Cash collected upon delivery.',
+        verificationNote: note?.trim() || 'Remaining 50% COD balance collected upon delivery.',
         updatedAt: now,
       },
       trackingEvents: [
@@ -452,8 +513,10 @@ export const mockOrderRepository: OrderRepository = {
         {
           id: generateId('te'),
           status: existing.status,
-          title: 'COD Cash Collected',
-          description: note?.trim() || 'Admin confirmed Cash on Delivery payment collected.',
+          title: 'Remaining 50% COD Balance Collected',
+          description:
+            note?.trim() ||
+            'Admin confirmed remaining 50% Cash on Delivery balance collected. Full payment completed.',
           timestamp: now,
         },
       ],
@@ -640,13 +703,18 @@ export const mockPaymentService: PaymentService = {
     const now = new Date().toISOString();
 
     if (method === 'cod') {
+      const advanceAmountMinor = Math.round(amountMinor / 2);
+      const remainingAmountMinor = amountMinor - advanceAmountMinor;
       return {
         id: generateId('pay'),
         method: 'cod',
         status: 'cod_pending',
         amountMinor,
+        advanceAmountMinor,
+        remainingAmountMinor,
+        advancePaid: false,
         currency,
-        provider: 'Cash on Delivery',
+        provider: 'COD (50% Advance + 50% on Delivery)',
         transactionRef: `COD-${Date.now().toString().slice(-6)}`,
         isSimulated: true,
         createdAt: now,

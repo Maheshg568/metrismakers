@@ -83,7 +83,7 @@ export function getPaymentMethodLabel(method: PaymentMethod): string {
     case 'upi_qr':
       return 'UPI QR Payment';
     case 'cod':
-      return 'Cash on Delivery (COD)';
+      return 'Cash on Delivery (50% Advance + 50% on Delivery)';
     case 'simulated_online':
       return 'Online Payment (Demo)';
     default:
@@ -139,7 +139,14 @@ export function getAllowedNextStatuses(order: Order): OrderStatus[] {
       order.payment.method === 'upi_qr' &&
       order.payment.status !== 'paid' &&
       nextStage !== 'order_placed';
-    if (!upiBlocked) {
+    // For 50%-advance COD orders, require 50% advance verification before confirming/transporting
+    const codAdvanceBlocked =
+      order.payment.method === 'cod' &&
+      order.payment.advanceAmountMinor !== undefined &&
+      !order.payment.advancePaid &&
+      order.payment.status !== 'paid' &&
+      nextStage !== 'order_placed';
+    if (!upiBlocked && !codAdvanceBlocked) {
       allowed.push(nextStage);
     }
   }
@@ -165,6 +172,19 @@ export function validateOrderStatusTransition(
         valid: false,
         reason:
           'Verify the customer’s UPI payment before confirming this order for manufacturing.',
+      };
+    }
+    if (
+      order.payment.method === 'cod' &&
+      order.payment.advanceAmountMinor !== undefined &&
+      !order.payment.advancePaid &&
+      order.payment.status !== 'paid' &&
+      nextStatus === 'order_confirmed'
+    ) {
+      return {
+        valid: false,
+        reason:
+          'Verify the 50% COD advance payment before confirming this order for manufacturing and transport.',
       };
     }
     return {

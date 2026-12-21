@@ -502,14 +502,58 @@ export default function CheckoutPage() {
                     >
                       <Truck className="mt-0.5 h-5 w-5 shrink-0 text-[#1463FF]" />
                       <div>
-                        <p className="text-sm font-bold text-[#0E0E11]">Cash on Delivery</p>
+                        <p className="text-sm font-bold text-[#0E0E11]">
+                          Cash on Delivery (50% Advance)
+                        </p>
                         <p className="mt-0.5 text-xs text-[#5A5F6A]">
-                          Pay upon workshop delivery inspection.
+                          Pay 50% now to place order, 50% after delivery.
                         </p>
                       </div>
                     </button>
                   )}
                 </div>
+
+                {effectiveMethod === 'cod' && settings.codEnabled && (
+                  <div className="rounded-2xl border border-[#1463FF]/25 bg-[#F4F5F8] p-4 space-y-2.5 text-xs text-[#424650]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-bold text-[#0E0E11]">
+                        50% Advance Required Now:{' '}
+                        <span className="text-sm text-[#1463FF] tabular-nums">
+                          {formatMinorCurrency(
+                            Math.round(totals.grandTotalMinor / 2),
+                            settings.currency,
+                            settings.locale
+                          )}
+                        </span>
+                      </p>
+                      <p className="font-semibold text-[#0E0E11]">
+                        50% Due After Delivery:{' '}
+                        <span className="tabular-nums">
+                          {formatMinorCurrency(
+                            totals.grandTotalMinor - Math.round(totals.grandTotalMinor / 2),
+                            settings.currency,
+                            settings.locale
+                          )}
+                        </span>
+                      </p>
+                    </div>
+                    <ol className="list-decimal pl-4 space-y-1 text-[#5A5F6A]">
+                      <li>
+                        <strong>50% Advance Payment:</strong> Pay 50% of the total bill on the
+                        next screen to confirm your order.
+                      </li>
+                      <li>
+                        <strong>Sent by Transport:</strong> Once the 50% advance is verified, your
+                        mattress is crafted and dispatched via transport.
+                      </li>
+                      <li>
+                        <strong>Remaining 50% After Delivery:</strong> Pay the remaining 50%
+                        balance after delivery. Your final PDF bill unlocks once full payment is
+                        completed.
+                      </li>
+                    </ol>
+                  </div>
+                )}
 
                 {!upiStatus.available && (
                   <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
@@ -706,7 +750,7 @@ export default function CheckoutPage() {
                     {isSubmitting || isProcessing
                       ? 'Creating Order...'
                       : effectiveMethod === 'cod'
-                        ? 'Place Order (Cash on Delivery)'
+                        ? 'Place Order & Pay 50% Advance'
                         : 'Place Order & Generate UPI QR'}
                   </span>
                 </button>

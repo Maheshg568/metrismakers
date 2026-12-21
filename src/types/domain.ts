@@ -215,6 +215,10 @@ export interface Payment {
   transactionRef: string;
   customerUtr?: string;
   upiUri?: string;
+  advanceAmountMinor?: number;
+  remainingAmountMinor?: number;
+  advancePaid?: boolean;
+  advancePaidAt?: string;
   verifiedAt?: string;
   verificationNote?: string;
   isSimulated: boolean;

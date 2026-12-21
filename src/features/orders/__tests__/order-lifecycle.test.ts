@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { SEED_ORDERS } from '@/data/seed';
-import { mockOrderRepository } from '@/services/mock/repositories';
+import { mockOrderRepository, mockPaymentService } from '@/services/mock/repositories';
 import { resetAllDemoData } from '@/services';
 import type { OrderItem } from '@/types/domain';
 
@@ -301,5 +301,83 @@ describe('order repository & lifecycle tracking', () => {
       note: 'Refunded to bank',
     });
     expect(refunded?.payment.status).toBe('refunded');
+  });
+
+  it('enforces 50% COD advance before transport and marks paid only after remaining 50% is collected', async () => {
+    const payment = await mockPaymentService.processDemoPayment({
+      method: 'cod',
+      amountMinor: 300001, // odd paise to verify exact split sum
+      currency: 'INR',
+    });
+
+    expect(payment.advanceAmountMinor).toBe(150001);
+    expect(payment.remainingAmountMinor).toBe(150000);
+    expect(payment.advancePaid).toBe(false);
+    expect(payment.status).toBe('cod_pending');
+
+    const order = await mockOrderRepository.create({
+      customer: {
+        fullName: 'Suresh Iyer',
+        email: 'suresh@example.com',
+        phone: '9822223344',
+        address: {
+          line1: '12 Anna Salai',
+          city: 'Chennai',
+          state: 'Tamil Nadu',
+          postalCode: '600002',
+          country: 'India',
+        },
+        consentAccepted: true,
+      },
+      items: [sampleOrderItem],
+      subtotalMinor: 300001,
+      shippingMinor: 0,
+      taxMinor: 0,
+      discountMinor: 0,
+      grandTotalMinor: 300001,
+      currency: 'INR',
+      payment,
+      initialStatus: 'order_placed',
+      estimatedDeliveryDate: new Date(Date.now() + 7 * 86400000).toISOString(),
+    });
+
+    // Cannot confirm for transport before 50% advance is verified
+    await expect(
+      mockOrderRepository.updateStatus({
+        orderId: order.id,
+        status: 'order_confirmed',
+      })
+    ).rejects.toThrow();
+
+    // Customer submits 50% advance UTR -> verification_pending
+    const withUtr = await mockOrderRepository.submitCustomerUtr({
+      orderId: order.id,
+      utr: 'CODADV123456',
+    });
+    expect(withUtr?.payment.status).toBe('verification_pending');
+
+    // Admin verifies 50% advance -> advancePaid true, status stays cod_pending until remaining 50% is collected
+    const advanceVerified = await mockOrderRepository.verifyCodAdvance({
+      orderId: order.id,
+      approved: true,
+      note: '50% advance received',
+    });
+    expect(advanceVerified?.payment.advancePaid).toBe(true);
+    expect(advanceVerified?.payment.status).toBe('cod_pending');
+
+    // Now order can be confirmed and sent by transport
+    const confirmed = await mockOrderRepository.updateStatus({
+      orderId: order.id,
+      status: 'order_confirmed',
+      note: 'Cleared for manufacturing and transport',
+    });
+    expect(confirmed?.status).toBe('order_confirmed');
+
+    // Remaining 50% collected after delivery -> marks paid
+    const finalPaid = await mockOrderRepository.confirmCodCollected({
+      orderId: order.id,
+      note: 'Remaining 50% collected on delivery',
+    });
+    expect(finalPaid?.payment.status).toBe('paid');
   });
 });

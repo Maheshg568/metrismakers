@@ -73,32 +73,39 @@ function OrderSuccessContent({
   const [copiedUpi, setCopiedUpi] = useState(false);
   const autoDownloadedRef = useRef<string | null>(null);
 
+  const maybeAutoDownloadBill = useCallback(
+    (targetOrder: Order | null) => {
+      if (!targetOrder || targetOrder.payment.status !== 'paid') return;
+      if (autoDownloadedRef.current === targetOrder.id) return;
+      autoDownloadedRef.current = targetOrder.id;
+      try {
+        const flagKey = `mms_invoice_downloaded_${targetOrder.id}`;
+        if (!window.sessionStorage.getItem(flagKey)) {
+          downloadOrderInvoicePdf(targetOrder, settings);
+          window.sessionStorage.setItem(flagKey, '1');
+        }
+      } catch {
+        // Ignore sessionStorage or PDF auto-download errors in restricted environments
+      }
+    },
+    [settings]
+  );
+
   const loadOrder = useCallback(async () => {
     const found = await orderRepository.getById(orderId);
     setOrder(found);
     if (found?.payment.customerUtr) {
       setUtrInput((prev) => prev || found.payment.customerUtr || '');
     }
+    maybeAutoDownloadBill(found);
     return found;
-  }, [orderId]);
+  }, [orderId, maybeAutoDownloadBill]);
 
   useEffect(() => {
     let mounted = true;
     async function init() {
       try {
-        const found = await loadOrder();
-        if (mounted && found && autoDownloadedRef.current !== found.id) {
-          autoDownloadedRef.current = found.id;
-          try {
-            const flagKey = `mms_invoice_downloaded_${found.id}`;
-            if (!window.sessionStorage.getItem(flagKey)) {
-              downloadOrderInvoicePdf(found, settings);
-              window.sessionStorage.setItem(flagKey, '1');
-            }
-          } catch {
-            // Ignore sessionStorage or PDF auto-download errors in restricted environments
-          }
-        }
+        await loadOrder();
       } finally {
         if (mounted) setLoading(false);
       }
@@ -107,7 +114,7 @@ function OrderSuccessContent({
     return () => {
       mounted = false;
     };
-  }, [loadOrder, settings]);
+  }, [loadOrder]);
 
   useEffect(() => {
     const handleSync = () => {
@@ -135,12 +142,26 @@ function OrderSuccessContent({
   }, [loadOrder]);
 
   const upiStatus = isUpiAvailable(settings);
+  const isCodOrder = order?.payment.method === 'cod';
+  const codAdvanceMinor = isCodOrder
+    ? (order.payment.advanceAmountMinor ?? Math.round(order.grandTotalMinor / 2))
+    : 0;
+  const codRemainingMinor = isCodOrder
+    ? (order.payment.remainingAmountMinor ?? order.grandTotalMinor - codAdvanceMinor)
+    : 0;
+  const payableNowMinor = isCodOrder ? codAdvanceMinor : (order?.grandTotalMinor ?? 0);
+
+  const showPaymentQrSection =
+    Boolean(order) &&
+    (order?.payment.method === 'upi_qr' ||
+      (order?.payment.method === 'cod' && order.payment.advanceAmountMinor !== undefined));
+
   const upiUri =
-    order && order.payment.method === 'upi_qr' && upiStatus.available
+    order && showPaymentQrSection && upiStatus.available
       ? buildUpiPaymentUri({
           upiId: settings.upiId,
           payeeName: settings.upiPayeeName,
-          amountMinor: order.grandTotalMinor,
+          amountMinor: payableNowMinor,
           orderNumber: order.orderNumber,
           transactionRef: order.payment.transactionRef,
         })
@@ -232,21 +253,28 @@ function OrderSuccessContent({
               <strong>Order Recorded ({getPaymentMethodLabel(order.payment.method)}):</strong>{' '}
               Confirmation notification to{' '}
               <span className="font-semibold">{order.customer.email}</span> was{' '}
-              <strong>simulated</strong> locally. Your PDF bill has been prepared below.
+              <strong>simulated</strong> locally.{' '}
+              {order.payment.status === 'paid'
+                ? 'Payment is completed and your PDF bill has been generated.'
+                : 'Your PDF bill will be generated automatically once payment is completed.'}
             </p>
           </div>
 
-          {order.payment.method === 'upi_qr' && (
+          {showPaymentQrSection && (
             <section className="mt-6 rounded-3xl border border-[#1463FF]/25 bg-[#F4F5F8] p-6 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <QrCode className="h-5 w-5 text-[#1463FF]" />
                   <div>
                     <h2 className="text-base font-bold text-[#0E0E11]">
-                      Complete Payment via UPI QR
+                      {isCodOrder
+                        ? 'Pay 50% Advance to Confirm & Dispatch Order'
+                        : 'Complete Payment via UPI QR'}
                     </h2>
                     <p className="text-xs text-[#5A5F6A]">
-                      Scan with Google Pay, PhonePe, Paytm, or any UPI app.
+                      {isCodOrder
+                        ? 'Step 1: Pay 50% advance now • Step 2: Sent by transport • Step 3: Pay remaining 50% after delivery.'
+                        : 'Scan with Google Pay, PhonePe, Paytm, or any UPI app.'}
                     </p>
                   </div>
                 </div>
@@ -259,15 +287,33 @@ function OrderSuccessContent({
                         : 'bg-amber-100 text-amber-900'
                   }`}
                 >
-                  {getPaymentStatusLabel(order.payment.status)}
+                  {isCodOrder && order.payment.advancePaid && order.payment.status !== 'paid'
+                    ? '50% Advance Verified • 50% Due on Delivery'
+                    : getPaymentStatusLabel(order.payment.status)}
                 </span>
               </div>
 
               {order.payment.status === 'paid' ? (
                 <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-900">
-                  <strong>Payment Verified:</strong> Your UPI payment (UTR:{' '}
-                  <span className="font-mono">{order.payment.customerUtr}</span>) has been
-                  verified by our team. You can download your updated Paid invoice below.
+                  <strong>Payment Completed:</strong>{' '}
+                  {isCodOrder
+                    ? 'Both the 50% advance and the remaining 50% COD balance have been received. Your PDF bill is ready below.'
+                    : `Your UPI payment (UTR: ${order.payment.customerUtr}) has been verified by our team. Your PDF bill is ready below.`}
+                </div>
+              ) : isCodOrder && order.payment.advancePaid ? (
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-900 space-y-1">
+                  <p>
+                    <strong>50% Advance Verified:</strong>{' '}
+                    {formatMinorCurrency(codAdvanceMinor, order.currency, settings.locale)} received
+                    (UTR: <span className="font-mono">{order.payment.customerUtr}</span>).
+                  </p>
+                  <p>
+                    Your mattress is cleared for manufacturing and transport. Remaining 50% (
+                    <strong>
+                      {formatMinorCurrency(codRemainingMinor, order.currency, settings.locale)}
+                    </strong>
+                    ) is payable after delivery.
+                  </p>
                 </div>
               ) : (
                 <div className="grid gap-6 md:grid-cols-12 items-start">
@@ -276,18 +322,24 @@ function OrderSuccessContent({
                       <>
                         <QRCodeSVG value={upiUri} size={196} includeMargin />
                         <p className="mt-3 text-center text-xs font-bold text-[#0E0E11]">
-                          Pay Exactly{' '}
+                          {isCodOrder ? 'Pay 50% Advance ' : 'Pay Exactly '}
                           <span className="text-[#1463FF] tabular-nums">
                             {formatMinorCurrency(
-                              order.grandTotalMinor,
+                              payableNowMinor,
                               order.currency,
                               settings.locale
                             )}
                           </span>
                         </p>
                         <p className="text-[11px] text-[#5A5F6A]">
-                          ({formatRupeesForUpi(order.grandTotalMinor)} INR)
+                          ({formatRupeesForUpi(payableNowMinor)} INR)
                         </p>
+                        {isCodOrder && (
+                          <p className="mt-1 text-center text-[11px] text-[#5A5F6A]">
+                            Remaining 50% after delivery:{' '}
+                            {formatMinorCurrency(codRemainingMinor, order.currency, settings.locale)}
+                          </p>
+                        )}
                       </>
                     ) : (
                       <div className="py-8 text-center text-xs text-amber-800">
@@ -498,14 +550,26 @@ function OrderSuccessContent({
           </div>
 
           <div className="mt-6 flex flex-wrap gap-3">
-            <button
-              type="button"
-              onClick={() => downloadOrderInvoicePdf(order, settings)}
-              className="inline-flex items-center gap-2 rounded-full bg-[#0E0E11] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#1463FF]"
-            >
-              <Download className="h-4 w-4" />
-              <span>Download Bill PDF</span>
-            </button>
+            {order.payment.status === 'paid' ? (
+              <button
+                type="button"
+                onClick={() => downloadOrderInvoicePdf(order, settings)}
+                className="inline-flex items-center gap-2 rounded-full bg-[#0E0E11] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#1463FF]"
+              >
+                <Download className="h-4 w-4" />
+                <span>Download Bill PDF</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled
+                title="Bill PDF is generated after payment completion"
+                className="inline-flex cursor-not-allowed items-center gap-2 rounded-full border border-black/15 bg-[#F4F5F8] px-6 py-3 text-sm font-semibold text-[#5A5F6A]"
+              >
+                <Download className="h-4 w-4" />
+                <span>Bill Unlocks After Payment Completion</span>
+              </button>
+            )}
             <Link
               href={`/track-order?orderNumber=${encodeURIComponent(order.orderNumber)}`}
               className="inline-flex items-center gap-2 rounded-full bg-[#1463FF] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#0E52DB]"

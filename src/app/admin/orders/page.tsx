@@ -222,6 +222,42 @@ export default function AdminOrdersPage() {
     }
   };
 
+  const handleVerifyCodAdvance = async (approved: boolean) => {
+    if (!selectedOrder || saving) return;
+    setActionError(null);
+    setActionSuccess(null);
+    setSaving(true);
+    try {
+      const updated = await orderRepository.verifyCodAdvance({
+        orderId: selectedOrder.id,
+        approved,
+        note: verificationNote.trim() || undefined,
+      });
+      if (!updated) return;
+      await emailService.sendSimulatedOrderNotification({
+        order: updated,
+        type: 'payment_result',
+        customMessage: approved
+          ? `50% COD advance verified (UTR: ${updated.payment.customerUtr}). Order can now proceed to transport.`
+          : `50% COD advance rejected${verificationNote.trim() ? `: ${verificationNote.trim()}` : '.'}`,
+      });
+      setSelectedOrder(updated);
+      setVerificationNote('');
+      setActionSuccess(
+        approved
+          ? '50% COD advance verified. You may now confirm manufacturing and transport.'
+          : '50% COD advance marked as Failed.'
+      );
+      const notifs = await notificationRepository.listByOrder(updated.id);
+      setOrderNotifications(notifs);
+      await loadOrders();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to verify COD advance.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleConfirmCodCollected = async () => {
     if (!selectedOrder || saving) return;
     setActionError(null);
@@ -457,7 +493,8 @@ export default function AdminOrdersPage() {
                     <p>
                       Created: {formatDateTime(selectedOrder.payment.createdAt, settings.locale)}
                     </p>
-                    {selectedOrder.payment.method === 'upi_qr' && (
+                    {(selectedOrder.payment.method === 'upi_qr' ||
+                      selectedOrder.payment.method === 'cod') && (
                       <p className="sm:col-span-2">
                         Customer-Submitted UTR:{' '}
                         <strong className="font-mono text-[#1463FF]">
@@ -465,6 +502,32 @@ export default function AdminOrdersPage() {
                         </strong>
                       </p>
                     )}
+                    {selectedOrder.payment.method === 'cod' &&
+                      selectedOrder.payment.advanceAmountMinor !== undefined && (
+                        <>
+                          <p>
+                            50% Advance:{' '}
+                            <strong>
+                              {formatMinorCurrency(
+                                selectedOrder.payment.advanceAmountMinor,
+                                selectedOrder.currency,
+                                settings.locale
+                              )}
+                            </strong>{' '}
+                            ({selectedOrder.payment.advancePaid ? 'Verified' : 'Pending'})
+                          </p>
+                          <p>
+                            50% Remaining (After Delivery):{' '}
+                            <strong>
+                              {formatMinorCurrency(
+                                selectedOrder.payment.remainingAmountMinor ?? 0,
+                                selectedOrder.currency,
+                                settings.locale
+                              )}
+                            </strong>
+                          </p>
+                        </>
+                      )}
                     {selectedOrder.payment.verifiedAt && (
                       <p className="sm:col-span-2 text-emerald-700">
                         Verified at: {formatDateTime(selectedOrder.payment.verifiedAt, settings.locale)}
@@ -476,7 +539,8 @@ export default function AdminOrdersPage() {
                     selectedOrder.payment.status !== 'paid' &&
                     selectedOrder.payment.status !== 'refunded') ||
                     (selectedOrder.payment.method === 'cod' &&
-                      selectedOrder.payment.status === 'cod_pending') ||
+                      selectedOrder.payment.status !== 'paid' &&
+                      selectedOrder.payment.status !== 'refunded') ||
                     (selectedOrder.status === 'cancelled' &&
                       selectedOrder.payment.status === 'paid')) && (
                     <div className="space-y-2.5 border-t border-black/8 pt-3">
@@ -512,7 +576,34 @@ export default function AdminOrdersPage() {
                             </>
                           )}
                         {selectedOrder.payment.method === 'cod' &&
-                          selectedOrder.payment.status === 'cod_pending' && (
+                          selectedOrder.payment.advanceAmountMinor !== undefined &&
+                          !selectedOrder.payment.advancePaid &&
+                          selectedOrder.payment.status !== 'paid' && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={saving || !selectedOrder.payment.customerUtr}
+                                onClick={() => void handleVerifyCodAdvance(true)}
+                                className="inline-flex items-center gap-1.5 rounded-full bg-[#1463FF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0E52DB] disabled:opacity-50"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                <span>Verify 50% COD Advance</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => void handleVerifyCodAdvance(false)}
+                                className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                              >
+                                <XCircle className="h-3.5 w-3.5" />
+                                <span>Reject 50% Advance</span>
+                              </button>
+                            </>
+                          )}
+                        {selectedOrder.payment.method === 'cod' &&
+                          selectedOrder.payment.status === 'cod_pending' &&
+                          (selectedOrder.payment.advancePaid ||
+                            selectedOrder.payment.advanceAmountMinor === undefined) && (
                             <button
                               type="button"
                               disabled={saving}
@@ -520,7 +611,11 @@ export default function AdminOrdersPage() {
                               className="inline-flex items-center gap-1.5 rounded-full bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
                             >
                               <CheckCircle2 className="h-3.5 w-3.5" />
-                              <span>Confirm Cash Collected (Mark Paid)</span>
+                              <span>
+                                {selectedOrder.payment.advanceAmountMinor !== undefined
+                                  ? 'Confirm Remaining 50% Collected (Mark Paid)'
+                                  : 'Confirm Cash Collected (Mark Paid)'}
+                              </span>
                             </button>
                           )}
                         {selectedOrder.status === 'cancelled' &&
